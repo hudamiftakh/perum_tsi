@@ -59,6 +59,28 @@ $rumah = $this->db->query(
     ) as vb " . $whereClause
 )->result_array();
 
+// Peta nomor HP warga (untuk tombol Kirim Bukti WA) — dimuat sekali agar tidak query per sel
+$normalize_alamat = function ($addr) {
+    $addr = preg_replace('/[‐-‒–—−]/u', '-', (string)$addr);
+    return preg_replace('/\s+/', ' ', strtolower(trim($addr)));
+};
+$hp_by_id_rumah = [];
+$hp_by_alamat   = [];
+foreach ($this->db->query("SELECT id_rumah, nomor_rumah, no_hp FROM master_keluarga WHERE no_hp IS NOT NULL AND no_hp != ''")->result_array() as $kel) {
+    if (!empty($kel['id_rumah']) && !isset($hp_by_id_rumah[$kel['id_rumah']])) {
+        $hp_by_id_rumah[$kel['id_rumah']] = $kel['no_hp'];
+    }
+    foreach (preg_split('/[|,]/', (string)$kel['nomor_rumah']) as $part) {
+        $key = $normalize_alamat($part);
+        if ($key !== '' && !isset($hp_by_alamat[$key])) $hp_by_alamat[$key] = $kel['no_hp'];
+    }
+}
+if ($this->db->field_exists('no_hp', 'master_rumah')) {
+    foreach ($this->db->query("SELECT id, no_hp FROM master_rumah WHERE no_hp IS NOT NULL AND no_hp != ''")->result_array() as $mr) {
+        if (!isset($hp_by_id_rumah[$mr['id']])) $hp_by_id_rumah[$mr['id']] = $mr['no_hp'];
+    }
+}
+
 // Koordinator dropdown
 if ($this->session->userdata('username')['role'] === 'koordinator') {
     $koordinator_list = $this->db->query(
@@ -476,6 +498,8 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
             <?php $no = 1;
             foreach ($rumah as $data_rumah):
                 $id_rumah = $data_rumah['id'];
+                $hp_warga = $hp_by_id_rumah[$id_rumah] ?? ($hp_by_alamat[$normalize_alamat($data_rumah['alamat'])] ?? '');
+                $wa_warga = $hp_warga ? preg_replace('/^0/', '62', preg_replace('/[^0-9]/', '', $hp_warga)) : '';
             ?>
                 <tr>
                     <!-- No -->
@@ -727,6 +751,30 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
                                                             <i class="bi bi-image"></i> <span>Foto Struk</span>
                                                         </button>
                                                     <?php endif; ?>
+                                                    <?php
+                                                    // Pesan WA bukti pembayaran
+                                                    $wa_link_kitir = base_url('download_invoice/' . encrypt_url($dp['id_pembayaran']));
+                                                    $wa_msg = "✅ *Bukti Pembayaran IPL*\n\n"
+                                                        . "Assalamu'alaikum/Salam sejahtera Bapak/Ibu *" . $data_rumah['nama'] . "*,\n\n"
+                                                        . "Pembayaran IPL Bapak/Ibu telah kami terima dan *terverifikasi*. Berikut rinciannya:\n\n"
+                                                        . "🏠 Rumah: " . $data_rumah['alamat'] . "\n"
+                                                        . "📅 Bulan IPL: " . (!empty($bln_labels) ? implode(', ', $bln_labels) : '-') . "\n"
+                                                        . "💰 Nominal: Rp " . number_format($dp['jumlah_bayar'], 0, ',', '.') . "\n"
+                                                        . "💳 Tgl Bayar: " . (!empty($dp['tanggal_bayar']) ? date('d/m/Y', strtotime($dp['tanggal_bayar'])) : '-') . "\n"
+                                                        . "🔄 Via: " . ucfirst($dp['pembayaran_via'] ?? '-') . "\n";
+                                                    if (!empty($dp['bukti'])) {
+                                                        $wa_msg .= "🧾 Foto Struk: " . base_url('uploads/bukti/' . $dp['bukti']) . "\n";
+                                                    }
+                                                    $wa_msg .= "📑 Kitir Pembayaran: " . $wa_link_kitir . "\n\n"
+                                                        . "Terima kasih atas kontribusi Bapak/Ibu. 🙏\n\n"
+                                                        . "Hormat kami,\nPengurus Paguyuban TSI\nPerumahan Taman Sukodono Indah";
+                                                    $wa_href = 'https://wa.me/' . $wa_warga . '?text=' . rawurlencode($wa_msg);
+                                                    ?>
+                                                    <a href="<?= htmlspecialchars($wa_href, ENT_QUOTES) ?>" target="_blank" rel="noopener"
+                                                        class="btn btn-success rounded-3 shadow-sm d-inline-flex align-items-center gap-1"
+                                                        title="<?= $wa_warga ? 'Kirim ke ' . htmlspecialchars($hp_warga, ENT_QUOTES) : 'Nomor HP warga belum ada — pilih kontak di WhatsApp' ?>">
+                                                        <i class="bi bi-whatsapp"></i> <span>Kirim WA</span>
+                                                    </a>
                                                     <a href="<?= base_url('pembayaran/' . encrypt_url($dp['id_rumah']) . '/' . encrypt_url($dp['id_pembayaran'])) ?>"
                                                         class="btn btn-warning rounded-3 shadow-sm">
                                                         <i class="bi bi-pencil-square"></i> Revisi
