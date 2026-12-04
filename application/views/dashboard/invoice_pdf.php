@@ -65,7 +65,8 @@
                     <div class="section-title"><br> E-KITIR PEMBAYARAN IPL <br></div> <br>
                     <?php
                     // Ambil id_rumah dan bulan_mulai dari GET/URL
-                    $id = decrypt_url($this->uri->segment(2));
+                    // $enc_id_kitir diisi saat kitir dibuat untuk dikirim via WA (bukan dari URL)
+                    $id = decrypt_url(!empty($enc_id_kitir) ? $enc_id_kitir : $this->uri->segment(2));
                     if (!empty($id)) {
                         $this->db->where('id', $id);
                         $pembayaran = $this->db->get('master_pembayaran')->row_array();

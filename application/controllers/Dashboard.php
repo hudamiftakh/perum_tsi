@@ -1985,13 +1985,30 @@ _⚠️ Pesan ini dikirim otomatis melalui sistem aplikasi paguyuban. Mohon tida
 	}
 	public function download_invoice()
 	{
+		$pdf = $this->_build_invoice_pdf();
+
+		// Output PDF
+		$nama_file = 'invoice_ipl_' . date('YmdHis') . '.pdf';
+		if (!empty($this->session->userdata['username'])) {
+			$pdf->Output($nama_file, 'I'); // Preview
+		} else {
+			$pdf->Output($nama_file, 'D'); // Download
+		}
+	}
+
+	/**
+	 * Bangun objek TCPDF e-kitir pembayaran.
+	 * $enc_id_kitir: id pembayaran terenkripsi; null = ambil dari segmen URL (download_invoice/<enc>)
+	 */
+	private function _build_invoice_pdf($enc_id_kitir = null)
+	{
 		mb_internal_encoding('UTF-8');
 
 		require_once(APPPATH . 'libraries/tcpdf/tcpdf.php');
 
 		// Ambil data
 		$id = $this->input->get('id', true);
-		$data = [];
+		$data = ['enc_id_kitir' => $enc_id_kitir];
 		if ($id) {
 			$data['pembayaran'] = $this->db->get_where('master_pembayaran', ['id' => $id])->row_array();
 		} else {
@@ -2027,12 +2044,80 @@ _⚠️ Pesan ini dikirim otomatis melalui sistem aplikasi paguyuban. Mohon tida
 		// Tulis HTML
 		$pdf->writeHTML($html, true, false, true, false, '');
 
-		// Output PDF
-		$nama_file = 'invoice_ipl_' . date('YmdHis') . '.pdf';
-		if (!empty($this->session->userdata['username'])) {
-			$pdf->Output($nama_file, 'I'); // Preview
+		return $pdf;
+	}
+
+	/**
+	 * Kirim e-kitir satu pembayaran (PDF) ke WhatsApp warga via gateway WABOT.
+	 * Dipakai tombol "Kirim WA" di popup Detail Pembayaran (laporan rekap rapel).
+	 */
+	public function kirim_kitir_wa()
+	{
+		$this->checkSession();
+		header('Content-Type: application/json');
+
+		$enc_id = $this->input->post('id', true);
+		$id = $enc_id ? decrypt_url($enc_id) : null;
+		$pembayaran = $id ? $this->db->get_where('master_pembayaran', ['id' => $id])->row_array() : null;
+		if (!$pembayaran) {
+			echo json_encode(['status' => 'error', 'message' => 'Data pembayaran tidak ditemukan']);
+			return;
+		}
+		if (strtolower($pembayaran['status']) !== 'verified') {
+			echo json_encode(['status' => 'error', 'message' => 'Kitir hanya bisa dikirim untuk pembayaran yang sudah verified']);
+			return;
+		}
+
+		$user = $this->db->get_where('master_users', ['id' => $pembayaran['user_id']])->row_array();
+		$id_rumah = !empty($user['id_rumah']) ? $user['id_rumah'] : ($pembayaran['id_rumah'] ?? 0);
+		$rumah = $this->db->get_where('master_rumah', ['id' => $id_rumah])->row_array();
+
+		$this->load->helper('wa');
+		$no_hp = get_no_hp_warga($id_rumah, $rumah['alamat'] ?? '');
+		if (empty($no_hp)) {
+			echo json_encode(['status' => 'error', 'message' => 'Nomor HP warga tidak ditemukan. Mohon lengkapi data terlebih dahulu.']);
+			return;
+		}
+
+		// Daftar bulan IPL yang dicakup pembayaran ini
+		$bulan_indo = [1 => 'Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+		$yms = [];
+		if (!empty($pembayaran['untuk_bulan']) && $pembayaran['untuk_bulan'] != '0000-00-00') $yms[] = substr($pembayaran['untuk_bulan'], 0, 7);
+		if (!empty($pembayaran['bulan_rapel'])) {
+			foreach (explode(',', $pembayaran['bulan_rapel']) as $br) {
+				if (trim($br)) $yms[] = substr(trim($br), 0, 7);
+			}
+		}
+		if (empty($yms) && !empty($pembayaran['bulan_mulai'])) $yms[] = date('Y-m', strtotime($pembayaran['bulan_mulai']));
+		$yms = array_unique(array_filter($yms, function ($v) { return preg_match('/^\d{4}-\d{2}$/', $v); }));
+		sort($yms);
+		$bulan_label = implode(', ', array_map(function ($ym) use ($bulan_indo) {
+			return $bulan_indo[(int)substr($ym, 5, 2)] . ' ' . substr($ym, 0, 4);
+		}, $yms)) ?: '-';
+
+		// Generate PDF kitir & simpan sementara agar bisa diambil gateway
+		$pdf = $this->_build_invoice_pdf($enc_id);
+		$filename = 'Kitir_IPL_' . $id_rumah . '_' . $pembayaran['id'] . '_' . date('YmdHis') . '.pdf';
+		$temp_dir = FCPATH . 'assets/temp_pdf/';
+		if (!is_dir($temp_dir)) mkdir($temp_dir, 0777, true);
+		$pdf->Output($temp_dir . $filename, 'F');
+		$media_url = base_url('assets/temp_pdf/' . $filename);
+
+		$nama = !empty($rumah['nama']) ? $rumah['nama'] : ($user['nama'] ?? 'Warga TSI');
+		$caption = "✅ *BUKTI PEMBAYARAN IPL*\n\nAssalamu'alaikum Bapak/Ibu *" . $nama . "*,\n\n"
+			. "Pembayaran IPL untuk rumah *" . ($rumah['alamat'] ?? '-') . "* telah kami terima dan *terverifikasi*.\n\n"
+			. "📅 Bulan IPL: " . $bulan_label . "\n"
+			. "💰 Nominal: *Rp " . number_format($pembayaran['jumlah_bayar'], 0, ',', '.') . "*\n"
+			. "💳 Tgl Bayar: " . (!empty($pembayaran['tanggal_bayar']) ? date('d/m/Y', strtotime($pembayaran['tanggal_bayar'])) : '-') . "\n"
+			. "🔄 Via: " . (($pembayaran['pembayaran_via'] ?? '') === 'koordinator' ? 'Koordinator' : 'Transfer') . "\n\n"
+			. "Terlampir e-kitir pembayaran sebagai bukti resmi.\nTerima kasih atas kontribusi Bapak/Ibu. 🙏\n\n*Pengurus Paguyuban TSI*";
+
+		$res = send_wa_doc($no_hp, $media_url, $filename, $caption);
+
+		if (isset($res['status']) && ($res['status'] === true || $res['status'] == '1')) {
+			echo json_encode(['status' => 'success', 'message' => 'Kitir berhasil dikirim via WhatsApp ke ' . $no_hp]);
 		} else {
-			$pdf->Output($nama_file, 'D'); // Download
+			echo json_encode(['status' => 'error', 'message' => 'Gagal kirim WA: ' . ($res['message'] ?? 'Error API')]);
 		}
 	}
 

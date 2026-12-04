@@ -106,6 +106,7 @@ $route['batch-surat-teguran-zip'] = 'dashboard/batch_surat_teguran_zip';
 $route['rekap-menunggak-pdf'] = 'dashboard/rekap_menunggak_pdf';
 $route['kirim-teguran-wa'] = 'dashboard/kirim_teguran_wa';
 $route['kirim-konfirmasi-wa'] = 'dashboard/kirim_konfirmasi_wa';
+$route['kirim-kitir-wa'] = 'dashboard/kirim_kitir_wa';
 $route['setting'] = 'dashboard/setting';
 $route['ajax-setting-rumah'] = 'dashboard/ajax_setting_rumah';
 $route['setting/update-user'] = 'dashboard/update_user';
