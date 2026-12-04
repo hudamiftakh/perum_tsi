@@ -476,6 +476,7 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
             <?php $no = 1;
             foreach ($rumah as $data_rumah):
                 $id_rumah = $data_rumah['id'];
+                $kitir_wa_list = []; // pembayaran verified rumah ini, untuk kirim kitir WA massal (unik per id pembayaran)
             ?>
                 <tr>
                     <!-- No -->
@@ -550,6 +551,18 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
                                 }
                             }
                             $total_ipl_bulan[$i] += $ipl_amount;
+
+                            // Kumpulkan untuk kirim kitir WA massal (rapel = 1 pembayaran, banyak bulan)
+                            $pid = $dp['id_pembayaran'];
+                            if (!isset($kitir_wa_list[$pid])) {
+                                $kitir_wa_list[$pid] = [
+                                    'id'      => encrypt_url($pid),
+                                    'bulan'   => [],
+                                    'nominal' => 'Rp ' . number_format($dp['jumlah_bayar'], 0, ',', '.'),
+                                    'tgl'     => !empty($dp['tanggal_bayar']) ? date('d/m/Y', strtotime($dp['tanggal_bayar'])) : '-',
+                                ];
+                            }
+                            $kitir_wa_list[$pid]['bulan'][] = $bulan_indo_short[$i];
 
                             // TOTAL TGL BAYAR: hanya dihitung SEKALI per ID payment
                             // Kasus 1 - Rapel   : bayar Maret untuk Jan+Feb → masuk ke kolom Maret
@@ -890,6 +903,14 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
                         <button type="button" class="btn btn-outline-primary btn-sm mb-1" data-bs-toggle="modal" data-bs-target="#kitirModal<?= $id_rumah; ?>">
                             <i class="bi bi-printer"></i> Cetak Kitir
                         </button>
+                        <?php if (!empty($kitir_wa_list)): ?>
+                            <button type="button" class="btn btn-outline-success btn-sm mb-1 btn-kirim-wa-massal"
+                                data-nama="<?= htmlspecialchars($data_rumah['nama'], ENT_QUOTES) ?>"
+                                data-alamat="<?= htmlspecialchars($data_rumah['alamat'], ENT_QUOTES) ?>"
+                                data-items="<?= htmlspecialchars(json_encode(array_values($kitir_wa_list)), ENT_QUOTES) ?>">
+                                <i class="bi bi-whatsapp"></i> Kirim WA
+                            </button>
+                        <?php endif; ?>
 
                         <!-- Modal Cetak Kitir -->
                         <div class="modal fade" id="kitirModal<?= $id_rumah; ?>" tabindex="-1" aria-labelledby="kitirModalLabel<?= $id_rumah; ?>" aria-hidden="true">
@@ -1051,9 +1072,107 @@ $card_transfer_sd = $get_total_via('transfer', null, $selected_tahun);
     </div>
 </div>
 
+<!-- Modal Kirim Kitir WA Massal (dipakai semua rumah) -->
+<div class="modal fade" id="modalKirimWaMassal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-whatsapp text-success me-1"></i> Kirim Kitir via WA</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <div class="text-center mb-2">
+                    <strong id="waMassalNama" style="color:black;">-</strong><br>
+                    <span class="text-muted" id="waMassalAlamat">-</span>
+                </div>
+                <div class="form-check border-bottom pb-2 mb-2">
+                    <input class="form-check-input" type="checkbox" id="waMassalAll" checked>
+                    <label class="form-check-label fw-semibold" for="waMassalAll">Centang semua</label>
+                </div>
+                <div id="waMassalList"></div>
+                <small class="text-muted d-block mt-2">1 kitir (PDF) dikirim per pembayaran. Pembayaran rapel dikirim sekali untuk semua bulannya.</small>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal">Tutup</button>
+                <button type="button" class="btn btn-success" id="waMassalKirim">
+                    <i class="bi bi-send-check"></i> Kirim (<span id="waMassalCount">0</span>)
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <script>
 $(document).ready(function() {
     let lastDetailModalId = null;
+
+    // ===== Kirim kitir WA massal (centang beberapa bulan) =====
+    let waMassalSending = false;
+
+    function waMassalUpdateCount() {
+        const total = $('.wa-massal-item').length;
+        const checked = $('.wa-massal-item:checked').length;
+        $('#waMassalCount').text(checked);
+        $('#waMassalAll').prop('checked', total > 0 && checked === total);
+        $('#waMassalKirim').prop('disabled', checked === 0 || waMassalSending);
+    }
+
+    $(document).on('click', '.btn-kirim-wa-massal', function() {
+        if (waMassalSending) return;
+        const items = $(this).data('items') || [];
+        $('#waMassalNama').text($(this).data('nama'));
+        $('#waMassalAlamat').text($(this).data('alamat'));
+        const $list = $('#waMassalList').empty();
+        items.forEach(function(it, idx) {
+            const $row = $('<div class="form-check d-flex align-items-start gap-2 py-1"></div>');
+            $row.append($('<input class="form-check-input wa-massal-item mt-1" type="checkbox" checked>').attr('id', 'waItem' + idx).val(it.id));
+            $row.append(
+                $('<label class="form-check-label flex-grow-1"></label>').attr('for', 'waItem' + idx)
+                    .append($('<span class="fw-semibold"></span>').text(it.bulan.join(', ')))
+                    .append($('<small class="text-muted d-block"></small>').text(it.nominal + ' · bayar ' + it.tgl))
+            );
+            $row.append('<span class="wa-massal-status small"></span>');
+            $list.append($row);
+        });
+        waMassalUpdateCount();
+        $('#modalKirimWaMassal').modal('show');
+    });
+
+    $(document).on('change', '#waMassalAll', function() {
+        $('.wa-massal-item').prop('checked', this.checked);
+        waMassalUpdateCount();
+    });
+    $(document).on('change', '.wa-massal-item', waMassalUpdateCount);
+
+    $('#waMassalKirim').on('click', async function() {
+        const $items = $('.wa-massal-item:checked');
+        if (!$items.length || !confirm('Kirim ' + $items.length + ' kitir via WhatsApp?')) return;
+        waMassalSending = true;
+        $('.wa-massal-item, #waMassalAll').prop('disabled', true);
+        const $btn = $(this).prop('disabled', true);
+        let ok = 0, gagal = [];
+        for (const el of $items.toArray()) {
+            const $status = $(el).closest('.form-check').find('.wa-massal-status')
+                .html('<span class="spinner-border spinner-border-sm text-success"></span>');
+            try {
+                const res = await $.ajax({ url: '<?= base_url('kirim-kitir-wa') ?>', type: 'POST', data: { id: el.value }, dataType: 'json' });
+                if (res.status === 'success') {
+                    ok++;
+                    $status.html('<i class="bi bi-check-circle-fill text-success"></i>');
+                } else {
+                    gagal.push(res.message);
+                    $status.html('<i class="bi bi-x-circle-fill text-danger"></i>').attr('title', res.message);
+                }
+            } catch (e) {
+                gagal.push('Gagal menghubungi server');
+                $status.html('<i class="bi bi-x-circle-fill text-danger"></i>');
+            }
+        }
+        waMassalSending = false;
+        $('.wa-massal-item, #waMassalAll').prop('disabled', false);
+        waMassalUpdateCount();
+        alert('Terkirim: ' + ok + ' dari ' + $items.length + (gagal.length ? '\n\nGagal:\n- ' + [...new Set(gagal)].join('\n- ') : ''));
+    });
 
     // Kirim e-kitir pembayaran (PDF) ke WhatsApp warga via gateway — sama seperti sendWaKonfirmasi
     $(document).on('click', '.btn-kirim-kitir-wa', function(e) {
